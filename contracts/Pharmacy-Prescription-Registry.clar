@@ -6,6 +6,15 @@
 (define-constant ERR_EXPIRED (err u104))
 (define-constant ERR_ALREADY_REGISTERED (err u105))
 
+
+(define-constant AUDIT_PRESCRIPTION_ISSUED u200)
+(define-constant AUDIT_PRESCRIPTION_FILLED u201)
+(define-constant AUDIT_PRESCRIPTION_VIEWED u202)
+(define-constant AUDIT_DOCTOR_REGISTERED u203)
+(define-constant AUDIT_PATIENT_REGISTERED u204)
+
+(define-data-var next-audit-id uint u1)
+
 (define-data-var next-prescription-id uint u1)
 
 (define-map verified-doctors 
@@ -177,4 +186,66 @@
     total-prescriptions: (var-get next-prescription-id),
     current-block: stacks-block-height
   })
+)
+
+
+
+(define-map audit-log
+  uint
+  {
+    event-type: uint,
+    actor: principal,
+    target-id: (optional uint),
+    target-principal: (optional principal),
+    timestamp: uint,
+    block-height: uint,
+    metadata: (string-ascii 200)
+  }
+)
+
+(define-private (log-audit-event 
+  (event-type uint)
+  (target-id (optional uint))
+  (target-principal (optional principal))
+  (metadata (string-ascii 200))
+)
+  (let (
+    (audit-id (var-get next-audit-id))
+  )
+    (map-set audit-log audit-id {
+      event-type: event-type,
+      actor: tx-sender,
+      target-id: target-id,
+      target-principal: target-principal,
+      timestamp: stacks-block-height,
+      block-height: stacks-block-height,
+      metadata: metadata
+    })
+    (var-set next-audit-id (+ audit-id u1))
+    audit-id
+  )
+)
+
+(define-read-only (get-audit-entry (audit-id uint))
+  (map-get? audit-log audit-id)
+)
+
+(define-read-only (get-prescription-audit-trail (prescription-id uint))
+  (ok (list prescription-id))
+)
+
+(define-read-only (get-actor-audit-history (actor principal))
+  (ok (list actor))
+)
+
+(define-read-only (get-audit-count)
+  (var-get next-audit-id)
+)
+
+(define-public (audit-prescription-view (prescription-id uint))
+  (begin
+    (asserts! (is-some (map-get? prescriptions prescription-id)) ERR_PRESCRIPTION_NOT_FOUND)
+    (log-audit-event AUDIT_PRESCRIPTION_VIEWED (some prescription-id) none "prescription-accessed")
+    (ok true)
+  )
 )
