@@ -13,6 +13,17 @@
 (define-constant AUDIT_DOCTOR_REGISTERED u203)
 (define-constant AUDIT_PATIENT_REGISTERED u204)
 
+(define-constant ERR_NO_TRANSFER_PERMISSION (err u106))
+(define-constant ERR_TRANSFER_NOT_FOUND (err u107))
+(define-constant ERR_INVALID_TRANSFER_STATE (err u108))
+(define-constant ERR_PRESCRIPTION_NOT_FILLED (err u109))
+
+(define-constant TRANSFER_PENDING u1)
+(define-constant TRANSFER_ACCEPTED u2)
+(define-constant TRANSFER_CANCELLED u3)
+
+(define-data-var next-transfer-id uint u1)
+
 (define-data-var next-audit-id uint u1)
 
 (define-data-var next-prescription-id uint u1)
@@ -246,6 +257,110 @@
   (begin
     (asserts! (is-some (map-get? prescriptions prescription-id)) ERR_PRESCRIPTION_NOT_FOUND)
     (log-audit-event AUDIT_PRESCRIPTION_VIEWED (some prescription-id) none "prescription-accessed")
+    (ok true)
+  )
+)
+
+
+(define-map prescription-transfers
+  uint
+  {
+    prescription-id: uint,
+    from-pharmacy: principal,
+    to-pharmacy: principal,
+    initiated-at: uint,
+    status: uint,
+    completed-at: (optional uint),
+    notes: (string-ascii 200)
+  }
+)
+
+(define-map active-prescription-transfer
+  uint
+  uint
+)
+
+(define-read-only (get-transfer (transfer-id uint))
+  (map-get? prescription-transfers transfer-id)
+)
+
+(define-read-only (get-active-transfer (prescription-id uint))
+  (map-get? active-prescription-transfer prescription-id)
+)
+
+(define-read-only (has-pending-transfer (prescription-id uint))
+  (match (map-get? active-prescription-transfer prescription-id)
+    transfer-id (match (map-get? prescription-transfers transfer-id)
+      transfer (is-eq (get status transfer) TRANSFER_PENDING)
+      false
+    )
+    false
+  )
+)
+
+(define-public (initiate-prescription-transfer 
+  (prescription-id uint)
+  (to-pharmacy principal)
+  (notes (string-ascii 200))
+)
+  (let (
+    (prescription (unwrap! (map-get? prescriptions prescription-id) ERR_PRESCRIPTION_NOT_FOUND))
+    (transfer-id (var-get next-transfer-id))
+  )
+    (asserts! (get filled prescription) ERR_PRESCRIPTION_NOT_FILLED)
+    (asserts! (is-eq (some tx-sender) (get pharmacy prescription)) ERR_NO_TRANSFER_PERMISSION)
+    (asserts! (not (has-pending-transfer prescription-id)) ERR_INVALID_TRANSFER_STATE)
+    (map-set prescription-transfers transfer-id {
+      prescription-id: prescription-id,
+      from-pharmacy: tx-sender,
+      to-pharmacy: to-pharmacy,
+      initiated-at: stacks-block-height,
+      status: TRANSFER_PENDING,
+      completed-at: none,
+      notes: notes
+    })
+    (map-set active-prescription-transfer prescription-id transfer-id)
+    (var-set next-transfer-id (+ transfer-id u1))
+    (ok transfer-id)
+  )
+)
+
+(define-public (accept-prescription-transfer (transfer-id uint))
+  (let (
+    (transfer (unwrap! (map-get? prescription-transfers transfer-id) ERR_TRANSFER_NOT_FOUND))
+    (prescription (unwrap! (map-get? prescriptions (get prescription-id transfer)) ERR_PRESCRIPTION_NOT_FOUND))
+  )
+    (asserts! (is-eq tx-sender (get to-pharmacy transfer)) ERR_NO_TRANSFER_PERMISSION)
+    (asserts! (is-eq (get status transfer) TRANSFER_PENDING) ERR_INVALID_TRANSFER_STATE)
+    (map-set prescription-transfers transfer-id (merge transfer {
+      status: TRANSFER_ACCEPTED,
+      completed-at: (some stacks-block-height)
+    }))
+    (map-set prescriptions (get prescription-id transfer) (merge prescription {
+      pharmacy: (some tx-sender)
+    }))
+    (map-delete active-prescription-transfer (get prescription-id transfer))
+    (ok true)
+  )
+)
+
+(define-public (cancel-prescription-transfer (transfer-id uint))
+  (let (
+    (transfer (unwrap! (map-get? prescription-transfers transfer-id) ERR_TRANSFER_NOT_FOUND))
+  )
+    (asserts! 
+      (or 
+        (is-eq tx-sender (get from-pharmacy transfer))
+        (is-eq tx-sender (get to-pharmacy transfer))
+      ) 
+      ERR_NO_TRANSFER_PERMISSION
+    )
+    (asserts! (is-eq (get status transfer) TRANSFER_PENDING) ERR_INVALID_TRANSFER_STATE)
+    (map-set prescription-transfers transfer-id (merge transfer {
+      status: TRANSFER_CANCELLED,
+      completed-at: (some stacks-block-height)
+    }))
+    (map-delete active-prescription-transfer (get prescription-id transfer))
     (ok true)
   )
 )
