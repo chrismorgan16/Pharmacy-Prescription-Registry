@@ -22,6 +22,9 @@
 (define-constant TRANSFER_ACCEPTED u2)
 (define-constant TRANSFER_CANCELLED u3)
 
+(define-constant ERR_NO_REFILLS_REMAINING (err u110))
+(define-constant ERR_PRESCRIPTION_NOT_OWNED (err u111))
+
 (define-data-var next-transfer-id uint u1)
 
 (define-data-var next-audit-id uint u1)
@@ -362,5 +365,76 @@
     }))
     (map-delete active-prescription-transfer (get prescription-id transfer))
     (ok true)
+  )
+)
+
+
+(define-map prescription-refill-history
+  uint
+  {
+    prescription-id: uint,
+    pharmacy: principal,
+    dispensed-at: uint,
+    refill-number: uint
+  }
+)
+
+(define-data-var next-refill-history-id uint u1)
+
+(define-read-only (get-refill-history (refill-history-id uint))
+  (map-get? prescription-refill-history refill-history-id)
+)
+
+(define-read-only (count-refills-used (prescription-id uint))
+  (fold count-matching-refill
+    (list 
+      u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18 u19 u20
+      u21 u22 u23 u24 u25 u26 u27 u28 u29 u30 u31 u32 u33 u34 u35 u36 u37 u38 u39 u40
+      u41 u42 u43 u44 u45 u46 u47 u48 u49 u50
+    )
+    {target-prescription: prescription-id, count: u0}
+  )
+)
+
+(define-private (count-matching-refill (refill-history-id uint) (accumulator {target-prescription: uint, count: uint}))
+  (match (map-get? prescription-refill-history refill-history-id)
+    refill (if (is-eq (get prescription-id refill) (get target-prescription accumulator))
+      (merge accumulator {count: (+ (get count accumulator) u1)})
+      accumulator
+    )
+    accumulator
+  )
+)
+
+(define-public (dispense-refill (prescription-id uint))
+  (let (
+    (prescription (unwrap! (map-get? prescriptions prescription-id) ERR_PRESCRIPTION_NOT_FOUND))
+    (refills-used-data (count-refills-used prescription-id))
+    (refills-used (get count refills-used-data))
+    (refill-history-id (var-get next-refill-history-id))
+  )
+    (asserts! (get filled prescription) ERR_PRESCRIPTION_NOT_FILLED)
+    (asserts! (> (get expires-at prescription) stacks-block-height) ERR_EXPIRED)
+    (asserts! (is-eq (some tx-sender) (get pharmacy prescription)) ERR_PRESCRIPTION_NOT_OWNED)
+    (asserts! (< refills-used (get refills prescription)) ERR_NO_REFILLS_REMAINING)
+    (map-set prescription-refill-history refill-history-id {
+      prescription-id: prescription-id,
+      pharmacy: tx-sender,
+      dispensed-at: stacks-block-height,
+      refill-number: (+ refills-used u1)
+    })
+    (var-set next-refill-history-id (+ refill-history-id u1))
+    (ok {refill-number: (+ refills-used u1), remaining: (- (get refills prescription) (+ refills-used u1))})
+  )
+)
+
+(define-read-only (get-remaining-refills (prescription-id uint))
+  (match (map-get? prescriptions prescription-id)
+    prescription (let (
+      (refills-used (get count (count-refills-used prescription-id)))
+    )
+      (ok (- (get refills prescription) refills-used))
+    )
+    ERR_PRESCRIPTION_NOT_FOUND
   )
 )
